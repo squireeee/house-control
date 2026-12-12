@@ -1,0 +1,93 @@
+# Builds the iPhone app (Smart Life edition, with Bluetooth lights) WITHOUT signing it, for
+# sideloading: Sideloadly or AltStore signs the .ipa with your own Apple ID when it installs it.
+#
+#   Actions tab → "iPhone app (unsigned)" → Run workflow → download the artifact when it is done.
+#
+# Also checks the shared core: its tests run first, so a broken build stops before the archive.
+
+name: iPhone app (unsigned)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["core/**", "ios/**", "web/**", "widgets/**", "patches/**", ".github/workflows/ios-unsigned.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-unsigned-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ipa:
+    name: Unsigned .ipa
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Bluetooth lights: the edits to existing files, kept as one patch on top of upstream.
+      - name: Apply the Bluetooth patch
+        run: |
+          if [ -f patches/bluetooth.patch ]; then
+            git apply --verbose --whitespace=nowarn patches/bluetooth.patch
+          fi
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      # The widgets and Control Center controls need the iOS 26 SDK; the image defaults to Xcode 16.
+      - name: Use Xcode 26
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          xcodebuild -version
+
+      - name: Test the shared core
+        working-directory: core
+        run: swift test --filter ZenggeBLETests
+
+      - name: Build the web UI
+        run: |
+          npm ci --prefix web --no-audit --no-fund
+          npm run build --prefix web
+
+      - name: Generate the Xcode project
+        working-directory: ios
+        run: |
+          brew install xcodegen
+          xcodegen generate --spec project-smartlife.yml
+
+      - name: Build for iPhone, unsigned
+        working-directory: ios
+        run: |
+          xcodebuild archive \
+            -project HouseControl.xcodeproj \
+            -scheme HouseControl \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/HouseControl.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
+            | tee "$RUNNER_TEMP/xcodebuild.log" | grep -E "error:|warning: .*ZenggeBLE|ARCHIVE (SUCCEEDED|FAILED)" || true
+          test -d "$RUNNER_TEMP/HouseControl.xcarchive/Products/Applications/HouseControl.app" || {
+            echo "::error::The archive failed; the end of the log follows."; tail -80 "$RUNNER_TEMP/xcodebuild.log"; exit 1; }
+
+      - name: Package the .ipa
+        run: |
+          mkdir -p build/Payload
+          cp -R "$RUNNER_TEMP/HouseControl.xcarchive/Products/Applications/HouseControl.app" build/Payload/
+          (cd build && zip -qry HouseControl-unsigned.ipa Payload)
+          ls -lh build/HouseControl-unsigned.ipa
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: HouseControl-unsigned-ipa
+          path: build/HouseControl-unsigned.ipa
+          retention-days: 14
+          if-no-files-found: error

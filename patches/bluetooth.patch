@@ -1,0 +1,247 @@
+diff --git a/core/Sources/HouseCore/DeviceHub.swift b/core/Sources/HouseCore/DeviceHub.swift
+--- a/core/Sources/HouseCore/DeviceHub.swift
++++ b/core/Sources/HouseCore/DeviceHub.swift
+@@ -17,8 +17,15 @@
+     public let tvs: TVService
+     /// Apple Home: HomeKit itself on the iPhone, the iPhone's catalog on the Mac.
+     public let homeKit: DeviceService
++    #if os(iOS) && canImport(CoreBluetooth)
++    /// Zengge (Briturn and similar) lights the iPhone reaches over Bluetooth by itself.
++    public let bluetooth: BluetoothLightService
++    /// The platforms other than Smart Life, by the id a plan's `link.service` uses.
++    public var services: [DeviceService] { [homeAssistant, hue, homebridge, roborock, tvs, homeKit, bluetooth] }
++    #else
+     /// The platforms other than Smart Life, by the id a plan's `link.service` uses.
+     public var services: [DeviceService] { [homeAssistant, hue, homebridge, roborock, tvs, homeKit] }
++    #endif
+     private func service(_ id: String) -> DeviceService? { services.first { $0.id == id } }
+     /// Smart Life when it is part of this build and signed in.
+     private var connectedCloud: LinkedCloud? { cloud?.isConnected == true ? cloud : nil }
+@@ -60,6 +67,9 @@
+         tvs = TVService(vault: vault("tvs"))
+         self.homeKit = homeKit ?? RemoteCatalogService(id: "homekit", title: "Apple Home",
+                                                        file: directory.appendingPathComponent("homekit-devices.json"))
++        #if os(iOS) && canImport(CoreBluetooth)
++        bluetooth = BluetoothLightService()
++        #endif
+         for service in services {
+             service.onChange = { [weak self] in self?.scheduleRefresh() }
+         }
+diff --git a/ios/Sources/AppModel.swift b/ios/Sources/AppModel.swift
+--- a/ios/Sources/AppModel.swift
++++ b/ios/Sources/AppModel.swift
+@@ -636,6 +636,12 @@
+         case "service.disconnect":
+             disconnect(service: message["service"] as? String ?? "")
+             reply(hub.servicesInfo)
++        case "bluetooth.enable":
++            Task { @MainActor in
++                await hub.bluetooth.enable()
++                connectionsChanged()
++                reply(hub.servicesInfo)
++            }
+         case let name? where name.hasPrefix("tv."):
+             Task { @MainActor in
+                 do {
+diff --git a/ios/Sources/ConnectionViews.swift b/ios/Sources/ConnectionViews.swift
+--- a/ios/Sources/ConnectionViews.swift
++++ b/ios/Sources/ConnectionViews.swift
+@@ -944,6 +944,7 @@
+     static let roborock = Color(red: 0.24, green: 0.78, blue: 0.63)
+     static let tv = Color(red: 1.0, green: 0.35, blue: 0.48)
+     static let homeKit = Color(red: 1, green: 0.7, blue: 0.25)
++    static let bluetooth = Color(red: 0.24, green: 0.55, blue: 1)
+ 
+     static func tint(_ service: String) -> Color {
+         switch service {
+@@ -952,6 +953,7 @@
+         case "hue": hue
+         case "homebridge": homebridge
+         case "roborock": roborock
++        case "bluetooth": bluetooth
+         default: homeKit
+         }
+     }
+@@ -963,6 +965,7 @@
+         case "hue": "lightbulb.led.fill"
+         case "homebridge": "point.3.connected.trianglepath.dotted"
+         case "roborock": robotVacuum
++        case "bluetooth": "dot.radiowaves.left.and.right"
+         default: "homekit"
+         }
+     }
+@@ -974,6 +977,7 @@
+         case "hue": "Philips Hue"
+         case "homebridge": "Homebridge"
+         case "roborock": "Roborock"
++        case "bluetooth": "Bluetooth lights"
+         default: "Apple Home"
+         }
+     }
+diff --git a/ios/Sources/DevicesView.swift b/ios/Sources/DevicesView.swift
+--- a/ios/Sources/DevicesView.swift
++++ b/ios/Sources/DevicesView.swift
+@@ -235,7 +235,7 @@
+                     option(nil, name: kind == "sensor" ? String(localized: "None — estimated", comment: "Thermometer picker: no thermometer, the temperature is estimated")
+                                            : String(localized: "Not linked — simulated", comment: "Device picker: no real device"), detail: nil, symbol: "circle.dashed")
+                 }
+-                ForEach(["smartlife", "homeassistant", "hue", "homebridge", "homekit"], id: \.self) { service in
++                ForEach(["smartlife", "homeassistant", "hue", "homebridge", "homekit", "bluetooth"], id: \.self) { service in
+                     let list = candidates.filter { $0.service == service }
+                     if !list.isEmpty {
+                         Section(ConnectionLook.title(service)) {
+diff --git a/ios/Sources/Scan/ScanScreen.swift b/ios/Sources/Scan/ScanScreen.swift
+--- a/ios/Sources/Scan/ScanScreen.swift
++++ b/ios/Sources/Scan/ScanScreen.swift
+@@ -459,7 +459,7 @@
+                         detail: String(localized: "Simulated until you link it"),
+                         symbol: kind == "ac" ? "air.conditioner.horizontal" : "lightbulb")
+                 }
+-                ForEach(["smartlife", "homeassistant", "hue", "homebridge", "homekit"], id: \.self) { service in
++                ForEach(["smartlife", "homeassistant", "hue", "homebridge", "homekit", "bluetooth"], id: \.self) { service in
+                     let list = candidates.filter { $0.service == service }
+                     if !list.isEmpty {
+                         Section(ConnectionLook.title(service)) {
+diff --git a/ios/project.yml b/ios/project.yml
+--- a/ios/project.yml
++++ b/ios/project.yml
+@@ -76,6 +76,7 @@
+         NSBonjourServices: [_housecontrol._tcp, _hue._tcp, _home-assistant._tcp, _hap._tcp, _androidtvremote2._tcp, _googlecast._tcp, _airplay._tcp]
+         NSPhotoLibraryAddUsageDescription: House Control saves the camera snapshots you take to Photos.
+         NSHomeKitUsageDescription: House Control shows the lamps, air conditioners and thermometers of your homes in its 3D view and switches them for you.
++        NSBluetoothAlwaysUsageDescription: House Control switches and colours the Bluetooth lights you link in your home (Zengge lights such as Briturn), straight from this iPhone.
+         # Home Assistant answers plain HTTP on the local network, the Hue Bridge HTTPS with its own certificate.
+         NSAppTransportSecurity:
+           NSAllowsLocalNetworking: true
+diff --git a/web/src/config.js b/web/src/config.js
+--- a/web/src/config.js
++++ b/web/src/config.js
+@@ -35,6 +35,7 @@
+   homekit: { name: 'Apple Home', short: 'Apple Home' },
+   roborock: { name: 'Roborock', short: 'Roborock' },
+   tv: { name: t('TVs'), short: t('TV') },
++  bluetooth: { name: t('Bluetooth lights'), short: 'Bluetooth' },
+ };
+ export const FLOOR_KINDS = ['oak', 'walnut', 'tile', 'stone'];
+ 
+diff --git a/web/src/editor/connections.js b/web/src/editor/connections.js
+--- a/web/src/editor/connections.js
++++ b/web/src/editor/connections.js
+@@ -8,7 +8,7 @@
+ import { SERVICES, linkOf, streamOf } from '../config.js';
+ import { t, tn, lang, locale } from '../i18n.js';
+ 
+-const ORDER = ['smartlife', 'homeassistant', 'hue', 'homebridge', 'roborock', 'tv', 'homekit'];
++const ORDER = ['smartlife', 'homeassistant', 'hue', 'homebridge', 'roborock', 'tv', 'homekit', 'bluetooth'];
+ const LOOK = {
+   smartlife: { icon: 'plug', tint: '#ff7a3d', blurb: t('Tuya, Smart Life and the many brands built on them') },
+   homeassistant: { icon: 'homeassistant', tint: '#18bcf2', blurb: t('Everything it runs: Zigbee, Matter, Nest, Xiaomi, Sonoff…') },
+@@ -17,6 +17,7 @@
+   roborock: { icon: 'vacuum', tint: '#3ec7a0', blurb: t('Roborock robot vacuums, through your Roborock app account') },
+   tv: { icon: 'tv', tint: '#ff5a7a', blurb: t('Android TV and Google TV, Samsung, LG, Roku and Chromecast, straight over your Wi-Fi') },
+   homekit: { icon: 'home', tint: '#ffb340', blurb: t('HomeKit and Matter accessories, through your iPhone') },
++  bluetooth: { icon: 'bluetooth', tint: '#3d8bff', blurb: t('Zengge lights (Briturn and similar), straight from this iPhone over Bluetooth') },
+ };
+ const KIND_TITLES = {
+   light: t('Lights and plugs'), ac: t('Air conditioners'), camera: t('Cameras'), vacuum: t('Robot vacuums'), tv: t('TVs'), sensor: t('Temperature sensors'),
+@@ -89,6 +90,7 @@
+       return info.from ? tn(info.count, '{n} device from {device}', '{n} devices from {device}', { device: info.from })
+         : tn(info.count, '{n} device from your iPhone', '{n} devices from your iPhone');
+     }
++    if (id === 'bluetooth' && info.enabled && !info.connected) return info.denied ? t('Not allowed in Settings') : t('Bluetooth is off');
+     if (!info.connected) return t('Not connected');
+     if ((id === 'homebridge' && info.expired) || (id === 'roborock' && info.needsSignIn)) return t('Sign in again');
+     const count = devicesOf(id).length;
+@@ -122,6 +124,7 @@
+     if (!state.devices) return null;
+     if (!list.length) {
+       return h('p.note', id === 'roborock' ? t('Connected, but no robot vacuums were found in this account.')
++        : id === 'bluetooth' ? t('No Bluetooth lights heard. Is the light on and close by, with its own app closed?')
+         : t('Connected, but no lamps, air conditioners or temperature sensors were found.'));
+     }
+     const used = usedBy();
+@@ -552,6 +555,40 @@
+     return nodes;
+   }
+ 
++  /* ---------- Bluetooth lights ---------- */
++
++  const bt = { busy: false, error: null };
++
++  function bluetooth() {
++    const info = state.info.bluetooth || {};
++    if (info.connected) {
++      if (!state.devices && !state.loading) setTimeout(() => load(), 0);
++      return [
++        section(t('Lights nearby'),
++          h('div.fields',
++            h('button.btn', { onclick: () => load() }, icon('radar', 13), t('Look again')),
++            h('button.btn', { onclick: () => disconnect('bluetooth') }, t('Turn off'))),
++          h('p.note', t('Looking takes about five seconds. Keep the light on and close by, and close its own app (Briturn): a light talks to one app at a time.'))),
++        deviceList('bluetooth')];
++    }
++    const enable = async () => {
++      bt.busy = true; bt.error = null; rerender();
++      try {
++        state.info = await call('bluetooth.enable');
++        const now = state.info.bluetooth || {};
++        if (now.connected) await load();
++        else if (now.denied) bt.error = t('Bluetooth access is off for House Control. Turn it on in Settings → House Control.');
++        else bt.error = t('Bluetooth is off. Turn it on in Control Center, then try again.');
++      } catch (e) { bt.error = e.message; }
++      bt.busy = false;
++      rerender();
++    };
++    return [section(t('Bluetooth lights'),
++      h('p.note', t('Zengge lights (sold as Briturn, Surplife, Magic Home and under other names) that this iPhone switches directly, with no account and no Wi-Fi. They answer while the iPhone is within Bluetooth reach, about the same room.')),
++      h('button.btn.primary.wide', { onclick: enable, disabled: !isNative || bt.busy }, bt.busy ? t('Turning on…') : t('Use Bluetooth')),
++      bt.error ? h('p.note.bad', bt.error) : null)];
++  }
++
+   /* ---------- detail screen ---------- */
+ 
+   function detail(id, smartLifePanel) {
+@@ -561,6 +598,7 @@
+     if (id === 'homebridge') return homebridge();
+     if (id === 'roborock') return roborock();
+     if (id === 'tv') return tvs();
++    if (id === 'bluetooth') return bluetooth();
+     return homeKit();
+   }
+ 
+diff --git a/web/src/editor/editor.js b/web/src/editor/editor.js
+--- a/web/src/editor/editor.js
++++ b/web/src/editor/editor.js
+@@ -132,8 +132,9 @@
+     },
+     toast,
+     usedBy: () => links.usedMap(doc),
+-    // On the iPhone the connection screens are native ones, shown over the editor.
+-    onOpen: (service) => (isPhone && service ? post('openConnection', { service })
++    // On the iPhone the connection screens are native ones, shown over the editor; Bluetooth
++    // lights have only this page's own.
++    onOpen: (service) => (isPhone && service && service !== 'bluetooth' ? post('openConnection', { service })
+       : select(service ? { kind: 'service', service } : { kind: 'connections' })),
+   });
+   // Smart Life signed in or out on its own screen: the overview and the pickers follow.
+diff --git a/web/src/ui/icons.js b/web/src/ui/icons.js
+--- a/web/src/ui/icons.js
++++ b/web/src/ui/icons.js
+@@ -10,7 +10,7 @@
+   EyeOff, WifiOff, Maximize2, Aperture, ChevronUp, PersonStanding, CircleDot, FlipVertical2, Cctv,
+   Layers, Waypoints, Timer, ChevronsUp, RotateCw, ZoomIn, ZoomOut, SquareSplitHorizontal, CopyPlus, AppWindow, SquareDashed,
+   TreePine, Sparkle, Waves, Gift, Star, Play, Pause, Locate, BatteryCharging, BatteryFull, BatteryMedium, BatteryLow, BatteryWarning,
+-  HousePlug, Droplet, Pencil,
++  HousePlug, Droplet, Pencil, Bluetooth,
+   Volume2, VolumeX, Volume1, ArrowLeft, Menu, Rewind, FastForward, SkipBack, SkipForward, Keyboard, Info, HdmiPort, LayoutGrid,
+ } from 'lucide';
+ 
+@@ -49,7 +49,7 @@
+   motion: PersonStanding, record: CircleDot, flip: FlipVertical2, cctv: Cctv,
+   homebridge: Waypoints, split: SquareSplitHorizontal, duplicate: CopyPlus, window: AppWindow, room: SquareDashed,
+   tree: TreePine, garland: Garland, sparkle: Sparkle, waves: Waves, gift: Gift, star: Star, snowflake: Snowflake,
+-  vacuum: Vacuum, play: Play, pause: Pause, locate: Locate, dock: HousePlug, droplet: Droplet, edit: Pencil,
++  bluetooth: Bluetooth, vacuum: Vacuum, play: Play, pause: Pause, locate: Locate, dock: HousePlug, droplet: Droplet, edit: Pencil,
+   volume: Volume2, volumeLow: Volume1, mute: VolumeX, arrowBack: ArrowLeft, menu: Menu, rewind: Rewind, forward: FastForward,
+   previous: SkipBack, skip: SkipForward, keyboard: Keyboard, info: Info, input: HdmiPort, apps: LayoutGrid,
+   batteryCharging: BatteryCharging, batteryFull: BatteryFull, batteryMedium: BatteryMedium, batteryLow: BatteryLow, batteryWarning: BatteryWarning,
