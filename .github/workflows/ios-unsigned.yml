@@ -75,8 +75,15 @@ jobs:
             -archivePath "$RUNNER_TEMP/HouseControl.xcarchive" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
             | tee "$RUNNER_TEMP/xcodebuild.log" | grep -E "error:|warning: .*ZenggeBLE|ARCHIVE (SUCCEEDED|FAILED)" || true
-          test -d "$RUNNER_TEMP/HouseControl.xcarchive/Products/Applications/HouseControl.app" || {
-            echo "::error::The archive failed; the end of the log follows."; tail -80 "$RUNNER_TEMP/xcodebuild.log"; exit 1; }
+          if [ ! -d "$RUNNER_TEMP/HouseControl.xcarchive/Products/Applications/HouseControl.app" ]; then
+            # Logs need a sign-in to read; annotations do not. Put the compiler's errors and the
+            # end of the log in one annotation (%0A is a line break there).
+            msg=$( { grep -E "error:" "$RUNNER_TEMP/xcodebuild.log" | sort -u | head -30; echo "--- end of log ---"; tail -30 "$RUNNER_TEMP/xcodebuild.log"; } \
+              | cut -c1-400 | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')
+            echo "::error title=xcodebuild failed::$msg"
+            tail -80 "$RUNNER_TEMP/xcodebuild.log"
+            exit 1
+          fi
 
       - name: Package the .ipa
         run: |
