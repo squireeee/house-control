@@ -30,12 +30,13 @@ jobs:
         with:
           persist-credentials: false
 
-      # Bluetooth lights: the edits to existing files, kept as one patch on top of upstream.
-      - name: Apply the Bluetooth patch
+      # Edits to upstream's files, kept as patches on top of it: Bluetooth lights, and fixes the
+      # newer Xcode on GitHub's machines needs.
+      - name: Apply the patches
         run: |
-          if [ -f patches/bluetooth.patch ]; then
-            git apply --verbose --whitespace=nowarn patches/bluetooth.patch
-          fi
+          for p in patches/*.patch; do
+            [ -f "$p" ] && git apply --verbose --whitespace=nowarn "$p"
+          done
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:

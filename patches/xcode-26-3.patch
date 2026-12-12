@@ -1,0 +1,19 @@
+diff --git a/ios/Sources/Scan/ScanReviewView.swift b/ios/Sources/Scan/ScanReviewView.swift
+--- a/ios/Sources/Scan/ScanReviewView.swift
++++ b/ios/Sources/Scan/ScanReviewView.swift
+@@ -285,10 +285,12 @@
+                 guard let pos = Self.numbers(item["pos"]), pos.count == 2 else { continue }
+                 let (w, d) = Self.footprint(item)
+                 let rot = (item["rot"] as? NSNumber)?.doubleValue ?? 0
+-                var path = Path(roundedRect: CGRect(x: -w * scale / 2, y: -d * scale / 2, width: w * scale, height: d * scale),
+-                                cornerRadius: min(4, d * scale / 4))
++                // Spelled out in CGFloat: Xcode 26.3 finds Double * CGFloat / 2 ambiguous.
++                let fw = CGFloat(w) * scale, fd = CGFloat(d) * scale
++                var path = Path(roundedRect: CGRect(x: -fw / 2, y: -fd / 2, width: fw, height: fd),
++                                cornerRadius: min(4, fd / 4))
+                 let center = point(pos[0], pos[1])
+-                path = path.applying(CGAffineTransform(rotationAngle: -rot * .pi / 180))
++                path = path.applying(CGAffineTransform(rotationAngle: CGFloat(-rot * .pi / 180)))
+                     .applying(CGAffineTransform(translationX: center.x, y: center.y))
+                 context.fill(path, with: .color(.white.opacity(0.1)))
+                 context.stroke(path, with: .color(.white.opacity(0.28)), lineWidth: 1)
